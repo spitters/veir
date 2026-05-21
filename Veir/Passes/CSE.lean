@@ -18,8 +18,7 @@ namespace Veir
 abbrev CSEKind := (op : OpCode) × propertiesOf op
 
 instance (opCode : OpCode) : DecidableEq (propertiesOf opCode) := by
-  simp only [properties_of]
-  cases opCode <;> (try simp) <;> (rename_i op; cases op <;> infer_instance)
+  infer_instance
 
 instance : Hashable CSEKind where
   hash k := mixHash (hash k.fst) (hash k.snd)
