@@ -3,6 +3,7 @@ module
 public import Veir.Dialects.Arith.OpInfo
 public import Veir.Dialects.LLVM.OpInfo
 public import Veir.Dialects.RISCV.OpInfo
+public import Veir.Dialects.RISCV_Cf.OpInfo
 public import Veir.Dialects.ModArith.OpInfo
 public import Veir.Dialects.Cf.OpInfo
 public import Veir.Dialects.Comb.OpInfo
@@ -17,35 +18,27 @@ public section
   For operations that do not have any properties, the type is `Unit`.
 -/
 @[expose, properties_of]
-def propertiesOf (opCode : OpCode) : Type :=
+def _propertiesOf (opCode : OpCode) : Type :=
 match opCode with
 | .arith op => Arith.propertiesOf op
 | .llvm op => Llvm.propertiesOf op
 | .riscv op => Riscv.propertiesOf op
+| .riscv_cf op => Riscv_Cf.propertiesOf op
 | .mod_arith op => Mod_Arith.propertiesOf op
 | .cf op => Cf.propertiesOf op
 | .comb op => Comb.propertiesOf op
 | .hw op => HW.propertiesOf op
 | .builtin .unregistered => UnregisteredProperties
+| .func .func => FuncFuncProperties
 | _ => Unit
 
 instance : HasDialectOpInfo OpCode where
-  propertiesOf := propertiesOf
+  propertiesOf := _propertiesOf
 
 instance : HasOpInfo OpCode where
   moduleOpCode := .builtin .module
 
-instance (opCode : OpCode) : Inhabited (propertiesOf opCode) := by
-  simp only [properties_of]
-  cases opCode <;> (try simp) <;> (rename_i op; cases op <;> infer_instance)
-
-instance (opCode : OpCode) : Repr (propertiesOf opCode) := by
-  simp only [properties_of]
-  cases opCode <;> (try simp) <;> (rename_i op; cases op <;> infer_instance)
-
-instance (opCode : OpCode) : Hashable (propertiesOf opCode) := by
-  simp only [properties_of]
-  cases opCode <;> (try simp) <;> (rename_i op; cases op <;> infer_instance)
+abbrev propertiesOf := HasOpInfo.propertiesOf (self := instHasOpInfoOpCode)
 
 def Properties.fromAttrDict (opCode : OpCode) (attrDict : Std.HashMap ByteArray Attribute) :
     Except String (propertiesOf opCode) := by
@@ -86,6 +79,11 @@ def Properties.fromAttrDict (opCode : OpCode) (attrDict : Std.HashMap ByteArray 
     case ld => exact (RISCVImmediateProperties.fromAttrDict attrDict)
     case sd => exact (RISCVImmediateProperties.fromAttrDict attrDict)
     all_goals exact (Except.ok ())
+  case riscv_cf op =>
+    cases op
+    case beq => exact (RISCVBrProperties.fromAttrDict attrDict)
+    case bne => exact (RISCVBrProperties.fromAttrDict attrDict)
+    all_goals exact (Except.ok ())
   case llvm op =>
     cases op
     case mlir__constant => exact (LLVMConstantProperties.fromAttrDict attrDict)
@@ -113,7 +111,9 @@ def Properties.fromAttrDict (opCode : OpCode) (attrDict : Std.HashMap ByteArray 
     case frem => exact (FastMathFlagsProperties.fromAttrDict attrDict)
     case func => exact (LLVMFuncProperties.fromAttrDict attrDict)
     all_goals exact (Except.ok ())
-  case func =>
+  case func op =>
+    cases op
+    case func => exact (FuncFuncProperties.fromAttrDict attrDict)
     all_goals exact (Except.ok ())
   case cf op =>
     cases op
@@ -204,6 +204,8 @@ def Properties.toAttrDict (opCode : OpCode) (props : propertiesOf opCode) :
   | .riscv .slliw | .riscv .srliw | .riscv .sraiw | .riscv .rori | .riscv .roriw | .riscv .slliuw
   | .riscv .bclri | .riscv .bexti | .riscv .binvi | .riscv .bseti | .riscv .ld | .riscv .sd | .mod_arith .constant =>
     (Std.HashMap.emptyWithCapacity 2).insert "value".toUTF8 (Attribute.integerAttr props.value)
+  | .riscv_cf .beq | .riscv_cf .bne =>
+    (Std.HashMap.emptyWithCapacity 1).insert "operandSegmentSizes".toUTF8 (Attribute.denseArrayAttr props.operandSegmentSizes)
   | .cf .cond_br =>
     let dict := (Std.HashMap.emptyWithCapacity 2).insert "branch_weights".toUTF8 (.denseArrayAttr props.branch_weights)
     dict.insert "operandSegmentSizes".toUTF8 (Attribute.denseArrayAttr props.operandSegmentSizes)
@@ -266,6 +268,11 @@ def Properties.toAttrDict (opCode : OpCode) (props : propertiesOf opCode) :
       dict := dict.insert "sym_name".toUTF8 (.stringAttr sym_name)
     if let some function_type := props.function_type then
       dict := dict.insert "function_type".toUTF8 function_type
+    dict
+  | .func .func => Id.run do
+    let mut dict := Std.HashMap.ofList props.extra.entries.toList
+    if let some sym_name := props.sym_name then
+      dict := dict.insert "sym_name".toUTF8 (.stringAttr sym_name)
     dict
   | .builtin .unregistered =>
     Std.HashMap.ofList props.properties.entries.toList

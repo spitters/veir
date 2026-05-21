@@ -171,6 +171,24 @@ def RISCVImmediateProperties.fromAttrDict (attrDict : Std.HashMap ByteArray Attr
   return { value := intAttr }
 
 /--
+  Properties of the RISC-V conditional branching operations.
+-/
+
+structure RISCVBrProperties where
+  operandSegmentSizes : DenseArrayAttr
+
+deriving Inhabited, Repr, Hashable, DecidableEq
+
+def RISCVBrProperties.fromAttrDict (attrDict : Std.HashMap ByteArray Attribute) :
+    Except String RISCVBrProperties := do
+  if attrDict.size > 1 then
+    throw s!"riscv_cf: expected only 'operandSegmentSizes' property, but got {attrDict.size} properties"
+  let some sizesAttr := attrDict["operandSegmentSizes".toUTF8]?
+    | throw "riscv_cf: missing 'operandSegmentSizes' property"
+  let .denseArrayAttr sizesAttr := sizesAttr
+    | throw s!"riscv_cf: expected 'operandSegmentSizes' to be a dense array attribute, but got {sizesAttr}"
+  return { operandSegmentSizes := sizesAttr }
+/--
   Properties of the `mod_arith.constant` operation.
 -/
 structure ModArithConstantProperties where
@@ -392,6 +410,25 @@ def HWConstantProperties.fromAttrDict (attrDict : Std.HashMap ByteArray Attribut
   let .integerAttr intAttr := attr
     | throw s!"hw.constant: expected 'value' to be an integer attribute, but got {attr}"
   return { value := intAttr }
+
+/--
+  Properties of `func.func`. The `sym_name` attribute is modelled explicitly;
+  all other attributes are preserved verbatim in `extra`.
+-/
+structure FuncFuncProperties where
+  sym_name : Option StringAttr
+  extra : DictionaryAttr
+deriving Inhabited, Repr, Hashable, DecidableEq
+
+def FuncFuncProperties.fromAttrDict (attrDict : Std.HashMap ByteArray Attribute) :
+    Except String FuncFuncProperties := do
+  let symName ← match attrDict["sym_name".toUTF8]? with
+    | some (.stringAttr s) => pure (some s)
+    | some attr => throw s!"func.func: expected 'sym_name' to be a string attribute, but got {attr}"
+    | none => pure none
+  let extra := DictionaryAttr.fromArray
+    (attrDict.toArray.filter fun (k, _) => k ≠ "sym_name".toUTF8)
+  return { sym_name := symName, extra }
 
 /--
   Properties of `llvm.func`. The `sym_name` and `function_type` attributes are
