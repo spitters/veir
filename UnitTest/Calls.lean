@@ -1,4 +1,4 @@
-import Veir.Interpreter.Calls
+import Veir.Interpreter.CTreeCalls
 import Veir.Dialects.LLVM.Module
 import Veir.Input
 import UnitTest.Helpers
@@ -11,7 +11,8 @@ open Veir.Input
 /--
 `main` calls `fact`, which calls itself and the external function `mul`, `indirect` calls through its
 argument, `dangling` returns the address of its stack object, `unknown` calls a symbol that does not
-exist, and `by_address` and `load_global` take the addresses of a function and of a global.
+exist, `calls_unknown` calls `unknown`, and `by_address` and `load_global` take the addresses of a
+function and of a global.
 -/
 private def parsed := parseSourceString! r#""builtin.module"() ({
   "llvm.func"() <{sym_name = "main", function_type = !llvm.func<i64 ()>}> ({
@@ -50,6 +51,10 @@ private def parsed := parseSourceString! r#""builtin.module"() ({
   }) : () -> ()
   "llvm.func"() <{sym_name = "unknown", function_type = !llvm.func<i64 ()>}> ({
     %r = "llvm.call"() <{callee = @missing}> : () -> i64
+    "llvm.return"(%r) : (i64) -> ()
+  }) : () -> ()
+  "llvm.func"() <{sym_name = "calls_unknown", function_type = !llvm.func<i64 ()>}> ({
+    %r = "llvm.call"() <{callee = @unknown}> : () -> i64
     "llvm.return"(%r) : (i64) -> ()
   }) : () -> ()
   "llvm.func"() <{sym_name = "by_address", function_type = !llvm.func<i64 ()>}> ({
@@ -171,7 +176,7 @@ private def runInModule (name : String) (heapLimit : Nat := 2 ^ 64) : String :=
 
 -- The pointer to each symbol leads back to the symbol.
 
-#guard moduleMemory.globals.size = 9
+#guard moduleMemory.globals.size = 10
 #guard moduleMemory.globals.keys.all fun name =>
   ((moduleMemory.pointerToGlobal name).bind moduleMemory.globalAt?) == some name
 
@@ -179,3 +184,25 @@ private def runInModule (name : String) (heapLimit : Nat := 2 ^ 64) : String :=
 
 #guard runInModule "dangling" ≠ "fail"
 #guard runInModule "dangling" (heapLimit := moduleMemory.nextBase + 8) = "fail"
+
+/-! ## The functions of a module in the CTree-based interpreter -/
+
+/-- Run `tree` up to its first call effect, and return its callee, arguments and call depth. -/
+private partial def firstCall {α : Type} (tree : FunctionTree α) : Option (String × String × Nat) :=
+  match tree.unfold with
+  | .tau (.inl .c1) next => firstCall (next PUnit.unit)
+  | .tau (.inr choice) next => firstCall (next (0 : FreezeC choice))
+  | .vis (.inl call) _ =>
+    some (String.fromUTF8! call.callee, s!"{call.arguments}", call.memory.depth)
+  | .vis (.inr _) _ | .ret _ => none
+
+private def firstCallOf (name : String) (args : Array RuntimeValue) :
+    Option (String × String × Nat) :=
+  firstCall (CTree.interpretModuleCall module name.toUTF8 args moduleMemory)
+
+-- A call of a function of the module is run, and a call of any other symbol is an effect.
+-- TODO: Test whole runs once performance improves.
+
+#guard firstCallOf "mul" #[i64 6, i64 7] = some ("mul", s!"{#[i64 6, i64 7]}", 0)
+#guard firstCallOf "unknown" #[] = some ("missing", "#[]", 1)
+#guard firstCallOf "calls_unknown" #[] = some ("missing", "#[]", 2)
