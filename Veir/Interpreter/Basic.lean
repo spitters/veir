@@ -141,20 +141,90 @@ def interpretOp (op : OperationPtr) {ctx : WfIRContext OpCode} (state : Interpre
   return (newState, action)
 
 /--
+  The meaning of function calls. A call oracle receives the decoded name of the callee, the
+  arguments and the memory at the call, and returns the memory after the call and the results.
+-/
+abbrev CallOracle := ByteArray → Array RuntimeValue → MemoryState →
+  Interp (MemoryState × Array RuntimeValue)
+
+/--
+  The decoded name of the callee of a call-like operation and the arguments that it passes. Calling
+  poison, or a pointer that does not point to the start of a global, is undefined behavior, as in
+  the CTree-based `interpretCall`.
+-/
+@[expose]
+def resolveCallee {P : Type} (callOpInterface : CallOpInterface P) (properties : P)
+    (operands : Array RuntimeValue) (mem : MemoryState) :
+    Interp (ByteArray × Array RuntimeValue) :=
+  let arguments := callOpInterface.getArgOperands properties operands
+  match callOpInterface.getCallableForCallee? properties operands with
+  | some (.symbol ref) =>
+    match ref.getName? with
+    | some name => .ok (name, arguments)
+    | none => .fail none
+  | some (.value (.addr (.val ptr))) =>
+    match mem.globalAt? ptr with
+    | some name => .ok (name, arguments)
+    | none => .ub none
+  | some (.value (.addr .poison)) => .ub none
+  | _ => .fail none
+
+/--
+  Interpret a call-like operation with the oracle `call`. Failures and UB of resolving the callee
+  and of setting the results are blamed on `op`. The outcome of the callee is passed on unchanged,
+  so that a callee that never returns stays the least element `.ub none`, and the interpretation is
+  monotone in the oracle.
+-/
+@[expose]
+def interpretCallWith (call : CallOracle) {P : Type} (callOpInterface : CallOpInterface P)
+    (properties : P) (op : OperationPtr) {ctx : WfIRContext OpCode} (state : InterpreterState ctx)
+    (inBounds : op.InBounds ctx.raw := by grind)
+    : Interp (InterpreterState ctx × Option ControlFlowAction) := do
+  let some operands := state.variables.getOperandValues op | .fail (some op)
+  let (callee, arguments) ←
+    (resolveCallee callOpInterface properties operands state.memory).withBlame op
+  let (mem, results) ← call callee arguments state.memory
+  let newVars ← Interp.withBlame op (state.variables.setResultValues? op results : Interp _)
+  return (⟨newVars, mem⟩, none)
+
+/--
+  Interpret a single operation, with an optional oracle for calls. Without an oracle, or for an
+  operation that is not call-like, this is `interpretOp`.
+-/
+@[expose]
+def interpretOpWith (call : Option CallOracle) (op : OperationPtr) {ctx : WfIRContext OpCode}
+    (state : InterpreterState ctx) (inBounds : op.InBounds ctx.raw := by grind)
+    : Interp (InterpreterState ctx × Option ControlFlowAction) :=
+  match call with
+  | none => interpretOp op state inBounds
+  | some call =>
+    match HasOpInfo.callOpInterface? (op.getOpType! ctx.raw) with
+    | some callOpInterface =>
+      interpretCallWith call callOpInterface (op.getProperties! ctx.raw (op.getOpType! ctx.raw))
+        op state inBounds
+    | none => interpretOp op state inBounds
+
+@[simp, grind =]
+theorem interpretOpWith_none {ctx : WfIRContext OpCode} (op : OperationPtr)
+    (state : InterpreterState ctx) (inBounds : op.InBounds ctx.raw) :
+    interpretOpWith none op state inBounds = interpretOp op state inBounds := rfl
+
+/--
   Interpret a chain of operations, starting from the given operation pointer.
   Continue to interpret operations until a terminator is encountered,
   or the end of the block is reached.
+  Calls are interpreted by `call`, if it is given.
   Return a ControlFlowAction indicating how to continue the interpretation.
   Return `none` if any errors occur during interpretation.
 -/
 def interpretOpChain (op : OperationPtr) {ctx : WfIRContext OpCode} (state : InterpreterState ctx)
-    (opInBounds : op.InBounds ctx.raw := by grind)
+    (opInBounds : op.InBounds ctx.raw := by grind) (call : Option CallOracle := none)
     : Interp (InterpreterState ctx × ControlFlowAction) := do
-  let (state, action) ← interpretOp op state
+  let (state, action) ← interpretOpWith call op state
   match action with
   | none =>
     rlet next ← op.getNextOp ctx.raw
-    interpretOpChain next state
+    interpretOpChain next state (call := call)
   | some action =>
     return (state, action)
 termination_by op.idxInParentFromTail ctx.raw
@@ -202,12 +272,13 @@ def interpretTerminatedOpList {ctx : WfIRContext OpCode} (ops : List OperationPt
   Return `none` if any errors occur during interpretation.
 -/
 def interpretBlock (blockPtr : BlockPtr) (values : Array RuntimeValue) {ctx : WfIRContext OpCode}
-    (state : InterpreterState ctx) (blockInBounds : blockPtr.InBounds ctx.raw := by grind) :
+    (state : InterpreterState ctx) (blockInBounds : blockPtr.InBounds ctx.raw := by grind)
+    (call : Option CallOracle := none) :
     Interp (InterpreterState ctx × ControlFlowAction) := do
   let newVars ← state.variables.setArgumentValues? blockPtr values
   let state := ⟨newVars, state.memory⟩
   rlet firstOp ← blockPtr.getFirstOp ctx.raw
-  interpretOpChain firstOp state
+  interpretOpChain firstOp state (call := call)
 
 /--
   Interpret a CFG, starting from the given block.
@@ -216,13 +287,14 @@ def interpretBlock (blockPtr : BlockPtr) (values : Array RuntimeValue) {ctx : Wf
   Return `none` if any errors occur during interpretation.
 -/
 def interpretBlockCFG (blockPtr : BlockPtr) (values : Array RuntimeValue) {ctx : WfIRContext OpCode}
-    (state : InterpreterState ctx) (blockInBounds : blockPtr.InBounds ctx.raw := by grind) :
+    (state : InterpreterState ctx) (blockInBounds : blockPtr.InBounds ctx.raw := by grind)
+    (call : Option CallOracle := none) :
     Interp (InterpreterState ctx × Array RuntimeValue) := do
-  match interpretBlock blockPtr values state blockInBounds with
+  match interpretBlock blockPtr values state blockInBounds call with
   | .ok (state, .return res) => .ok (state, res)
   | .ok (state, .branch res succ) =>
     if h : succ.InBounds ctx.raw then
-      interpretBlockCFG succ res state h
+      interpretBlockCFG succ res state h call
     else
       .fail none
   | .ub op => .ub op
@@ -236,10 +308,11 @@ partial_fixpoint
   if any errors occur during interpretation.
 -/
 def interpretRegion (region : RegionPtr) (values : Array RuntimeValue) {ctx : WfIRContext OpCode}
-    (state : InterpreterState ctx) (regionIn : region.InBounds ctx.raw := by grind) :
+    (state : InterpreterState ctx) (regionIn : region.InBounds ctx.raw := by grind)
+    (call : Option CallOracle := none) :
     Interp (InterpreterState ctx × Array RuntimeValue) := do
   rlet block ← region.getFirstBlock ctx.raw
-  interpretBlockCFG block values state
+  interpretBlockCFG block values state (call := call)
 
 /--
   Interpret an operation representing a function, given the runtime values of its arguments
@@ -255,13 +328,14 @@ def interpretRegion (region : RegionPtr) (values : Array RuntimeValue) {ctx : Wf
 -/
 def interpretFunction {ctx : WfIRContext OpCode} {op : OperationPtr}
     (funcOp : FunctionOp ctx.raw op) (values : Array RuntimeValue)
-    (mem : MemoryState) (opIn : op.InBounds ctx.raw := by grind) :
+    (mem : MemoryState) (opIn : op.InBounds ctx.raw := by grind)
+    (call : Option CallOracle := none) :
     Interp (MemoryState × Array RuntimeValue) := do
   if h : op.getNumRegions ctx.raw ≠ 1 then
     none
   else
     let state : InterpreterState ctx := ⟨.empty ctx, { mem with depth := mem.depth + 1 }⟩
-    let (state, results) ← interpretRegion funcOp.getFunctionBody values state
+    let (state, results) ← interpretRegion funcOp.getFunctionBody values state (call := call)
     return (state.memory.popFrame mem.depth, results)
 
 /--
