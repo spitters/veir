@@ -246,6 +246,9 @@ def interpretRegion (region : RegionPtr) (values : Array RuntimeValue) {ctx : Wf
   and the current memory state. Return the resulting memory state and the values eventually
   returned.
 
+  The body runs one frame deeper than `mem`, and the stack objects of that frame are dead in the
+  resulting memory state.
+
   Unlike the other interpreter functions, this does not take an `InterpreterState`:
   a function call starts with a fresh, empty variable state, since the caller's SSA
   values are not visible inside the callee.
@@ -257,9 +260,9 @@ def interpretFunction {ctx : WfIRContext OpCode} {op : OperationPtr}
   if h : op.getNumRegions ctx.raw ≠ 1 then
     none
   else
-    let state : InterpreterState ctx := ⟨.empty ctx, mem⟩
+    let state : InterpreterState ctx := ⟨.empty ctx, { mem with depth := mem.depth + 1 }⟩
     let (state, results) ← interpretRegion funcOp.getFunctionBody values state
-    return (state.memory, results)
+    return (state.memory.popFrame mem.depth, results)
 
 /--
   Interpret a builtin.module operation.

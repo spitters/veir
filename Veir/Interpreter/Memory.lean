@@ -23,6 +23,11 @@ structure MemoryObject where
   /-- The physical address of the first byte of the object. -/
   base : UInt64
   size : Nat
+  /-- Whether the object may be accessed. A stack object is dead once its function returned. -/
+  live : Bool := true
+  /-- The call depth of the function that allocated a stack object, or `none` for an object that
+  outlives the function, such as a global. -/
+  frame : Option Nat := none
 
 /-- Whether the `size` bytes at `addr` lie inside `obj`. -/
 def MemoryObject.holds (obj : MemoryObject) (addr : UInt64) (size : Nat) : Bool :=
@@ -50,12 +55,14 @@ structure MemoryState where
   objects : Array MemoryObject
   /-- The index in `objects` of each global and function, keyed by its decoded name. -/
   globals : Std.HashMap ByteArray Nat := {}
+  /-- The number of functions being executed, which is the frame of a new stack object. -/
+  depth : Nat := 0
 
 /--
   Object 0 is the null object at address 0. It holds no bytes, so every access
   through a null pointer is out of bounds.
 -/
-def MemoryState.empty : MemoryState := { bytes := {}, objects := #[⟨0, 0⟩] }
+def MemoryState.empty : MemoryState := { bytes := {}, objects := #[{ base := 0, size := 0 }] }
 
 instance : Inhabited MemoryState where
   default := MemoryState.empty
@@ -113,18 +120,30 @@ def memorySize (n : Nat) : Interp UInt64 :=
   if n < 2 ^ 64 then return n.toUInt64 else Interp.ub none
 
 /--
-  Allocate `size` bytes and return a pointer to the start of the allocation.
+  Allocate `size` bytes and return a pointer to the start of the allocation. The object belongs to
+  the stack frame `frame`, or outlives all of them if `frame` is `none`.
 
   If there is insufficient memory, yield an interpretation failure. An
   out-of-memory event does not trigger UB, but it means that we cannot
   execute this program. A failing source is refined by anything and a
   failing target refines nothing, so such a run is never really compared.
 -/
-def MemoryState.alloc (mem : MemoryState) (size : UInt64) : Interp (MemoryState × Pointer) :=
+def MemoryState.alloc (mem : MemoryState) (size : UInt64) (frame : Option Nat := none) :
+    Interp (MemoryState × Pointer) :=
   let base := mem.nextBase
   if base + size.toNat + 1 > 2 ^ 64 then Interp.fail none else
-  return ({ mem with objects := mem.objects.push ⟨base.toUInt64, size.toNat⟩ },
-    ⟨base.toUInt64⟩)
+  let obj := { base := base.toUInt64, size := size.toNat, frame }
+  return ({ mem with objects := mem.objects.push obj }, ⟨base.toUInt64⟩)
+
+/--
+  The memory after the return of a function that was called at depth `depth`: the stack objects of
+  the function are dead. They keep their addresses, which are never reused.
+-/
+def MemoryState.popFrame (mem : MemoryState) (depth : Nat) : MemoryState :=
+  { mem with
+    objects := mem.objects.map fun obj =>
+      if obj.frame = some (depth + 1) then { obj with live := false } else obj
+    depth }
 
 /--
   Check if an access of `size` bytes at `p` is allowed.
@@ -133,8 +152,8 @@ def MemoryState.checkAccess (mem : MemoryState) (p : Pointer) (size : UInt64) : 
   -- An access of zero bytes is allowed at any offset, in bounds or not.
   if size = 0 then return ()
 
-  -- The `size` bytes must lie inside the object.
-  if mem.objects.any (·.holds p.address size.toNat) then return ()
+  -- The `size` bytes must lie inside a live object.
+  if mem.objects.any (fun obj => obj.live && obj.holds p.address size.toNat) then return ()
 
   Interp.ub none
 

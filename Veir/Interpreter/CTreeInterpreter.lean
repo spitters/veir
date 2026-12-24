@@ -166,7 +166,10 @@ def interpretRegion (interpOpCode : OpCodeInterpreter E) (region : RegionPtr)
   CTree.mrec (E := RunRegionE ctx (InterpreterState ctx)) (fun ⟨region, values, state, inBounds⟩ =>
     interpretCFG interpOpCode region values state inBounds) ⟨region, values, state, inBounds⟩
 
-/-- Interpret a function body with the given runtime arguments and initial memory. -/
+/--
+Interpret a function body with the given runtime arguments and initial memory. The body runs one
+frame deeper than `mem`, and the stack objects of that frame are dead in the resulting memory.
+-/
 def interpretFunction (interpOpCode : OpCodeInterpreter E) (op : OperationPtr)
     (values : Array RuntimeValue) (mem : MemoryState) {ctx : WfIRContext OpCode}
     (opIn : op.InBounds ctx.raw := by grind)
@@ -176,8 +179,8 @@ def interpretFunction (interpOpCode : OpCodeInterpreter E) (op : OperationPtr)
     fail
   else
     let (state, results) ← interpretRegion interpOpCode funcOp.getFunctionBody
-      values ⟨.empty ctx, mem⟩
-    return (state.memory, results)
+      values ⟨.empty ctx, { mem with depth := mem.depth + 1 }⟩
+    return (state.memory.popFrame mem.depth, results)
 
 end
 
