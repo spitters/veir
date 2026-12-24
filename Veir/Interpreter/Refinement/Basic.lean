@@ -78,13 +78,14 @@ def MemoryByte.isRefinedBy (source target : MemoryByte) : Prop :=
 @[inherit_doc] infix:50 " ⊒ " => MemoryByte.isRefinedBy
 
 /--
-Refinement of memory states: the same objects, global symbols and call depth, with each byte
-refined.
+Refinement of memory states: the same objects, global symbols, heap limit and call depth, with each
+byte refined.
 -/
 @[expose]
 def MemoryState.isRefinedBy (source target : MemoryState) : Prop :=
   (source.objects = target.objects ∧ ∀ addr, source.byte addr ⊒ target.byte addr) ∧
-    source.globals = target.globals ∧ source.depth = target.depth
+    source.globals = target.globals ∧ source.heapLimit = target.heapLimit ∧
+    source.depth = target.depth
 
 @[inherit_doc] infix:50 " ⊒ " => MemoryState.isRefinedBy
 

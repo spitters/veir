@@ -20,6 +20,10 @@ private def allocated (mem : MemoryState) (size : UInt64) : Option (MemoryState 
 #guard (allocated .empty (0 - 0x10000 - 1)).isSome
 #guard (allocated .empty (0 - 0x10000)).isNone
 
+/- Nor may it lie past the heap limit. -/
+#guard (allocated { MemoryState.empty with heapLimit := 0x10005 } 4).isSome
+#guard (allocated { MemoryState.empty with heapLimit := 0x10004 } 4).isNone
+
 /-!
   The return of a function kills the stack objects of its frame, and no others.
 -/

@@ -53,7 +53,7 @@ theorem MemoryByte.isRefinedBy_refl (b : MemoryByte) : b ⊒ b := by
 @[simp, grind .]
 theorem MemoryState.isRefinedBy_refl (m : MemoryState) :
     m ⊒ m :=
-  ⟨⟨rfl, fun _ => MemoryByte.isRefinedBy_refl _⟩, rfl, rfl⟩
+  ⟨⟨rfl, fun _ => MemoryByte.isRefinedBy_refl _⟩, rfl, rfl, rfl⟩
 
 /-- Refinement preserves memory-object identities and layout. -/
 theorem MemoryState.isRefinedBy.objects_eq {source target : MemoryState}
@@ -63,9 +63,13 @@ theorem MemoryState.isRefinedBy.objects_eq {source target : MemoryState}
 theorem MemoryState.isRefinedBy.globals_eq {source target : MemoryState}
     (refines : source ⊒ target) : source.globals = target.globals := refines.2.1
 
+/-- Refinement preserves the heap limit, so allocation fails in both states or in neither. -/
+theorem MemoryState.isRefinedBy.heapLimit_eq {source target : MemoryState}
+    (refines : source ⊒ target) : source.heapLimit = target.heapLimit := refines.2.2.1
+
 /-- Refinement preserves the call depth. -/
 theorem MemoryState.isRefinedBy.depth_eq {source target : MemoryState}
-    (refines : source ⊒ target) : source.depth = target.depth := refines.2.2
+    (refines : source ⊒ target) : source.depth = target.depth := refines.2.2.2
 
 /-- Each stored byte becomes at least as defined. -/
 theorem MemoryState.isRefinedBy.byte_refines {source target : MemoryState}
@@ -152,7 +156,7 @@ theorem MemoryByte.isRefinedBy_trans {b1 b2 b3 : MemoryByte}
 theorem MemoryState.isRefinedBy_trans {m1 m2 m3 : MemoryState}
     (h12 : m1 ⊒ m2) (h23 : m2 ⊒ m3) : m1 ⊒ m3 :=
   ⟨⟨h12.1.1.trans h23.1.1, fun addr => MemoryByte.isRefinedBy_trans (h12.1.2 addr) (h23.1.2 addr)⟩,
-    h12.2.1.trans h23.2.1, h12.2.2.trans h23.2.2⟩
+    h12.2.1.trans h23.2.1, h12.2.2.1.trans h23.2.2.1, h12.2.2.2.trans h23.2.2.2⟩
 
 theorem RuntimeValue.arrayIsRefinedBy_trans {a b c : Array RuntimeValue}
     (h12 : a ⊒ b) (h23 : b ⊒ c) : a ⊒ c := by

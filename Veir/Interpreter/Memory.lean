@@ -55,6 +55,9 @@ structure MemoryState where
   objects : Array MemoryObject
   /-- The index in `objects` of each global and function, keyed by its decoded name. -/
   globals : Std.HashMap ByteArray Nat := {}
+  /-- Every object ends, with its guard byte, at or below this address. By default, the whole
+  address space is available. -/
+  heapLimit : Nat := 2 ^ 64
   /-- The number of functions being executed, which is the frame of a new stack object. -/
   depth : Nat := 0
 
@@ -123,7 +126,7 @@ def memorySize (n : Nat) : Interp UInt64 :=
   Allocate `size` bytes and return a pointer to the start of the allocation. The object belongs to
   the stack frame `frame`, or outlives all of them if `frame` is `none`.
 
-  If there is insufficient memory, yield an interpretation failure. An
+  If there is insufficient memory below `heapLimit`, yield an interpretation failure. An
   out-of-memory event does not trigger UB, but it means that we cannot
   execute this program. A failing source is refined by anything and a
   failing target refines nothing, so such a run is never really compared.
@@ -131,7 +134,8 @@ def memorySize (n : Nat) : Interp UInt64 :=
 def MemoryState.alloc (mem : MemoryState) (size : UInt64) (frame : Option Nat := none) :
     Interp (MemoryState × Pointer) :=
   let base := mem.nextBase
-  if base + size.toNat + 1 > 2 ^ 64 then Interp.fail none else
+  let past := base + size.toNat + 1
+  if past > 2 ^ 64 ∨ past > mem.heapLimit then Interp.fail none else
   let obj := { base := base.toUInt64, size := size.toNat, frame }
   return ({ mem with objects := mem.objects.push obj }, ⟨base.toUInt64⟩)
 
