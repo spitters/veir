@@ -1,4 +1,5 @@
 import Veir.Interpreter.Calls
+import Veir.Dialects.LLVM.Module
 import Veir.Input
 import UnitTest.Helpers
 
@@ -9,8 +10,8 @@ open Veir.Input
 
 /--
 `main` calls `fact`, which calls itself and the external function `mul`, `indirect` calls through its
-argument, `dangling` returns the address of its stack object, and `unknown` calls a symbol that does
-not exist.
+argument, `dangling` returns the address of its stack object, `unknown` calls a symbol that does not
+exist, and `by_address` and `load_global` take the addresses of a function and of a global.
 -/
 private def parsed := parseSourceString! r#""builtin.module"() ({
   "llvm.func"() <{sym_name = "main", function_type = !llvm.func<i64 ()>}> ({
@@ -50,6 +51,18 @@ private def parsed := parseSourceString! r#""builtin.module"() ({
   "llvm.func"() <{sym_name = "unknown", function_type = !llvm.func<i64 ()>}> ({
     %r = "llvm.call"() <{callee = @missing}> : () -> i64
     "llvm.return"(%r) : (i64) -> ()
+  }) : () -> ()
+  "llvm.func"() <{sym_name = "by_address", function_type = !llvm.func<i64 ()>}> ({
+    %main = "llvm.mlir.addressof"() <{global_name = @main}> : () -> !llvm.ptr
+    %r = "llvm.call"(%main) <{callee = @indirect}> : (!llvm.ptr) -> i64
+    "llvm.return"(%r) : (i64) -> ()
+  }) : () -> ()
+  "llvm.func"() <{sym_name = "load_global", function_type = !llvm.func<i8 ()>}> ({
+    %p = "llvm.mlir.addressof"() <{global_name = @greeting}> : () -> !llvm.ptr
+    %r = "llvm.load"(%p) : (!llvm.ptr) -> i8
+    "llvm.return"(%r) : (i8) -> ()
+  }) : () -> ()
+  "llvm.mlir.global"() <{addr_space = 0 : i32, constant, global_type = !llvm.array<5 x i8>, linkage = #llvm.linkage<internal>, sym_name = "greeting", value = "hello"}> ({
   }) : () -> ()
 }) : () -> ()"#.toUTF8
 
@@ -140,3 +153,29 @@ private def runSym (name : String) (args : Array RuntimeValue) : String :=
 
 #guard runSym "unknown" #[] = "UB"
 #guard runSym "missing" #[] = "UB"
+
+/-! ## The memory of a module -/
+
+private def greeting : ByteArray := "hello".toUTF8
+
+private def moduleMemory (heapLimit : Nat := 2 ^ 64) : MemoryState :=
+  .ofModule { module with globals := [("greeting".toUTF8, greeting)] } heapLimit
+
+private def runInModule (name : String) (heapLimit : Nat := 2 ^ 64) : String :=
+  outcome (interpretSym module name.toUTF8 #[] (moduleMemory heapLimit))
+
+-- The address of a function can be called, and the address of a global be loaded from.
+
+#guard runInModule "by_address" = s!"{#[i64 120]}"
+#guard runInModule "load_global" = s!"{#[RuntimeValue.int 8 (.val greeting[0]!.toBitVec)]}"
+
+-- The pointer to each symbol leads back to the symbol.
+
+#guard moduleMemory.globals.size = 9
+#guard moduleMemory.globals.keys.all fun name =>
+  ((moduleMemory.pointerToGlobal name).bind moduleMemory.globalAt?) == some name
+
+-- An `alloca` past the heap limit is a failure, not undefined behavior.
+
+#guard runInModule "dangling" ≠ "fail"
+#guard runInModule "dangling" (heapLimit := moduleMemory.nextBase + 8) = "fail"
