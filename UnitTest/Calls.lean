@@ -1,4 +1,4 @@
-import Veir.Interpreter.Basic
+import Veir.Interpreter.Calls
 import Veir.Input
 import UnitTest.Helpers
 
@@ -103,3 +103,40 @@ private def memWithF : MemoryState :=
   s!"{#[i64 0]}"
 #guard runFunction indirect #[.addr (.val ⟨0x10001⟩)] (some (countArguments "f")) memWithF = "UB"
 #guard runFunction indirect #[.addr .poison] (some (countArguments "f")) memWithF = "UB"
+
+/-! ## The functions of a module -/
+
+/-- The operations from `op` to the end of its block. -/
+private partial def opsFrom (op : OperationPtr) : List OperationPtr :=
+  op :: ((op.getNextOp! ctx.raw).map opsFrom).getD []
+
+/-- The functions of the module, with `mul` as an external function. -/
+private def module : ModuleEnv ctx where
+  functions := (opsFrom main).foldl (init := {}) fun functions op =>
+    if h : op.InBounds ctx.raw ∧ (FunctionOp.of? op ctx.raw).isSome then
+      functions.insert (ModuleEnv.funcOp ⟨op, h⟩).getSymName.value ⟨op, h⟩
+    else functions
+  externals name :=
+    if name == "mul".toUTF8 then
+      some fun args mem =>
+        match args with
+        | #[.int 64 (.val a), .int 64 (.val b)] => .ok (mem, #[.int 64 (.val (a * b))])
+        | _ => .fail none
+    else none
+
+private def runSym (name : String) (args : Array RuntimeValue) : String :=
+  outcome (interpretSym module name.toUTF8 args .empty)
+
+-- Recursion, and calls of an external function.
+
+#guard runSym "main" #[] = s!"{#[i64 120]}"
+#guard runSym "mul" #[i64 6, i64 7] = s!"{#[i64 42]}"
+
+-- A stack object is dead once its function has returned.
+
+#guard runSym "load_dangling" #[] = "UB"
+
+-- A call of a symbol that is neither a function nor an external function is undefined behavior.
+
+#guard runSym "unknown" #[] = "UB"
+#guard runSym "missing" #[] = "UB"
